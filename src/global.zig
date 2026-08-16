@@ -9,6 +9,7 @@ const glslang = @import("glslang");
 const harfbuzz = @import("harfbuzz");
 const oni = @import("oniguruma");
 const crash = @import("crash/main.zig");
+const energy_stats = @import("energy_stats.zig");
 const renderer = @import("renderer.zig");
 const apprt = @import("apprt.zig");
 const assert = @import("quirks.zig").inlineAssert;
@@ -223,6 +224,11 @@ pub fn init(opts: InitOpts) !void {
     if (self.resources_dir.app()) |v| internal_os.i18n.init(v) catch |err| {
         std.log.warn("failed to init i18n, translations will not be available err={}", .{err});
     };
+
+    energy_stats.init(
+        self.io(),
+        self.environ.getPosix("GHOSTTY_ENERGY_TRACE"),
+    );
 }
 
 /// Cleans up the global state. This doesn't _need_ to be called but
@@ -231,6 +237,8 @@ pub fn init(opts: InitOpts) !void {
 /// Asserts that the state exists.
 pub fn deinit() void {
     const self = &state.?;
+
+    energy_stats.deinit();
 
     self.resources_dir.deinit(self.alloc);
 

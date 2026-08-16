@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const global = @import("../global.zig");
 const xev = global.xev;
 const crash = @import("../crash/main.zig");
+const energy_stats = @import("../energy_stats.zig");
 const internal_os = @import("../os/main.zig");
 const rendererpkg = @import("../renderer.zig");
 const apprt = @import("../apprt.zig");
@@ -68,6 +69,11 @@ draw_active: bool = false,
 /// coalesce like the wakeup does.
 draw_now: xev.Async,
 draw_now_c: xev.Completion = .{},
+
+/// Experimental PTY-driven render coalescing interval in milliseconds.
+energy_coalesce_ms: u64 = 0,
+energy_render_pending: bool = false,
+energy_last_render: ?std.Io.Timestamp = null,
 
 /// The timer used for cursor blinking
 cursor_h: xev.Timer,
@@ -178,6 +184,12 @@ pub fn init(
         .render_h = render_h,
         .draw_h = draw_h,
         .draw_now = draw_now,
+        .energy_coalesce_ms = energy_coalesce_ms: {
+            const raw = global.environ().getPosix(
+                "GHOSTTY_ENERGY_COALESCE_MS",
+            ) orelse break :energy_coalesce_ms config.@"window-render-coalesce-ms";
+            break :energy_coalesce_ms std.fmt.parseInt(u64, raw, 10) catch 0;
+        },
         .cursor_h = cursor_timer,
         .surface = surface,
         .renderer = renderer_impl,
@@ -555,14 +567,24 @@ fn wakeupCallback(
     };
 
     const t = self_.?;
+    energy_stats.add(.renderer_wakeups, 1);
+    energy_stats.maybeSnapshot();
 
     // When we wake up, we check the mailbox. Mailbox producers should
     // wake up our thread after publishing.
     t.drainMailbox() catch |err|
         log.err("error draining mailbox err={}", .{err});
 
-    // Render immediately
-    _ = renderCallback(t, undefined, undefined, {});
+    if (t.energy_coalesce_ms > 0 and
+        t.flags.focused and t.flags.visible and t.renderer.hasVsync())
+    {
+        // The existing DisplayLink guarantees a future callback, so defer the
+        // expensive frame rebuild without adding another kernel timer/wakeup.
+        t.energy_render_pending = true;
+    } else {
+        // Render immediately
+        _ = renderCallback(t, undefined, undefined, {});
+    }
 
     // PageList mutations maintain their own compression dirty state. Checking
     // it here covers output, resize, and viewport scrolling uniformly.
@@ -599,8 +621,26 @@ fn drawNowCallback(
         return .rearm;
     };
 
-    // Draw immediately
     const t = self_.?;
+    if (t.energy_render_pending) {
+        const now: std.Io.Timestamp = .now(global.io(), .awake);
+        const ready = if (t.energy_last_render) |last|
+            last.durationTo(now).toMilliseconds() >= t.energy_coalesce_ms
+        else
+            true;
+        if (ready) {
+            t.energy_render_pending = false;
+            t.energy_last_render = now;
+            t.renderer.updateFrame(
+                t.state,
+                t.flags.cursor_blink_visible,
+            ) catch |err|
+                log.warn("error rendering err={}", .{err});
+        }
+    }
+
+    // Draw immediately. This presents a newly rebuilt frame when one was due,
+    // otherwise it cheaply reuses the last target.
     t.drawFrame(true);
 
     return .rearm;

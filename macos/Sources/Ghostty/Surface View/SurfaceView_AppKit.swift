@@ -444,25 +444,30 @@ extension Ghostty {
 
         override func focusDidChange(_ focused: Bool) {
             guard let surface = self.surface else { return }
-            guard self.focused != focused else { return }
-            self.focused = focused
+            let environment = ProcessInfo.processInfo.environment
+            let effectiveFocused = environment["GHOSTTY_ENERGY_FORCE_FOCUS"] == "1"
+                ? true
+                : environment["GHOSTTY_ENERGY_NO_ACTIVATE"] == "1" ? false : focused
+            guard self.focused != effectiveFocused else { return }
+            self.focused = effectiveFocused
 
             // If we lost our focus then remove the mouse event suppression so
             // our mouse release event leaving the surface can properly be
             // sent to stop things like mouse selection.
-            if !focused {
+            if !effectiveFocused {
                 suppressNextLeftMouseUp = false
             }
 
             // Notify libghostty
-            ghostty_surface_set_focus(surface, focused)
+            ghostty_surface_set_focus(surface, effectiveFocused)
 
             // Update our secure input state if we are a password input
             if passwordInput {
-                SecureInput.shared.setScoped(ObjectIdentifier(self), focused: focused)
+                SecureInput.shared.setScoped(
+                    ObjectIdentifier(self), focused: effectiveFocused)
             }
 
-            if focused {
+            if effectiveFocused {
                 // On macOS 13+ we can store our continuous clock...
                 focusInstant = ContinuousClock.now
 

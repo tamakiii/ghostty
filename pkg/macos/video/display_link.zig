@@ -1,6 +1,11 @@
 const c = @import("c.zig").c;
 
 pub const DisplayLink = opaque {
+    pub const OutputTime = struct {
+        video_time: i64,
+        video_time_scale: i32,
+    };
+
     pub const Error = error{
         CreationFailed,
         InvalidOperation,
@@ -51,7 +56,7 @@ pub const DisplayLink = opaque {
     pub fn setOutputCallback(
         self: *DisplayLink,
         comptime Userdata: type,
-        comptime callbackFn: *const fn (*DisplayLink, ?*Userdata) void,
+        comptime callbackFn: *const fn (*DisplayLink, OutputTime, ?*Userdata) void,
         userinfo: ?*Userdata,
     ) Error!void {
         if (c.CVDisplayLinkSetOutputCallback(
@@ -66,12 +71,15 @@ pub const DisplayLink = opaque {
                     inner_userinfo: ?*anyopaque,
                 ) callconv(.c) c.CVReturn {
                     _ = inNow;
-                    _ = inOutputTime;
                     _ = flagsIn;
                     _ = flagsOut;
 
                     callbackFn(
                         displayLink,
+                        .{
+                            .video_time = inOutputTime.videoTime,
+                            .video_time_scale = inOutputTime.videoTimeScale,
+                        },
                         @ptrCast(@alignCast(inner_userinfo)),
                     );
                     return c.kCVReturnSuccess;

@@ -5,6 +5,7 @@ const xev = global.xev;
 const wuffs = @import("wuffs");
 const apprt = @import("../apprt.zig");
 const configpkg = @import("../config.zig");
+const energy_stats = @import("../energy_stats.zig");
 const font = @import("../font/main.zig");
 const inputpkg = @import("../input.zig");
 const os = @import("../os/main.zig");
@@ -203,6 +204,13 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         /// sync with the display. This is void on platforms that
         /// don't support a display link.
         display_link: ?DisplayLink = null,
+
+        /// Experimental energy controls, enabled only through harness env vars.
+        display_link_draw_now: ?*xev.Async = null,
+        display_link_previous_video_time: i64 = std.math.minInt(i64),
+        display_link_video_time_scale: i32 = 0,
+        display_link_frame_budget: i128 = 0,
+        energy_max_fps: u32 = 0,
 
         /// Health of the most recently completed frame.
         health: std.atomic.Value(Health) = .{ .raw = .healthy },
@@ -573,6 +581,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             bg_image_repeat: bool,
             links: link.Set,
             vsync: bool,
+            max_fps: u32,
             colorspace: configpkg.Config.WindowColorspace,
             blending: configpkg.Config.AlphaBlending,
             background_blur: configpkg.Config.BackgroundBlur,
@@ -647,6 +656,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     .bg_image_repeat = config.@"background-image-repeat",
                     .links = links,
                     .vsync = config.@"window-vsync",
+                    .max_fps = config.@"window-max-fps",
                     .colorspace = config.@"window-colorspace",
                     .blending = config.@"alpha-blending",
                     .background_blur = config.@"background-blur",
@@ -704,6 +714,16 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 .size = options.size,
                 .focused = true,
                 .visible = true,
+                .energy_max_fps = energy_max_fps: {
+                    const raw = global.environ().getPosix(
+                        "GHOSTTY_ENERGY_MAX_FPS",
+                    ) orelse break :energy_max_fps options.config.max_fps;
+                    break :energy_max_fps std.fmt.parseInt(
+                        u32,
+                        raw,
+                        10,
+                    ) catch 0;
+                },
                 .scrollbar = .zero,
                 .scrollbar_dirty = false,
                 .last_bottom_node = null,
@@ -974,9 +994,37 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
         fn displayLinkCallback(
             _: *macos.video.DisplayLink,
-            ud: ?*xev.Async,
+            output_time: macos.video.DisplayLink.OutputTime,
+            ud: ?*Self,
         ) void {
-            const draw_now = ud orelse return;
+            energy_stats.add(.display_link_callbacks, 1);
+            energy_stats.maybeSnapshot();
+            const self = ud orelse return;
+            if (self.energy_max_fps > 0 and output_time.video_time_scale > 0) {
+                const previous = self.display_link_previous_video_time;
+                if (previous == std.math.minInt(i64) or
+                    self.display_link_video_time_scale != output_time.video_time_scale)
+                {
+                    self.display_link_previous_video_time = output_time.video_time;
+                    self.display_link_video_time_scale = output_time.video_time_scale;
+                    self.display_link_frame_budget = 0;
+                } else {
+                    self.display_link_previous_video_time = output_time.video_time;
+                    const elapsed = output_time.video_time - previous;
+                    if (elapsed <= 0) return;
+
+                    self.display_link_frame_budget +=
+                        @as(i128, elapsed) * self.energy_max_fps;
+                    const interval = @as(i128, output_time.video_time_scale);
+                    if (self.display_link_frame_budget < interval) return;
+                    self.display_link_frame_budget = @mod(
+                        self.display_link_frame_budget,
+                        interval,
+                    );
+                }
+            }
+            energy_stats.add(.display_link_notifications, 1);
+            const draw_now = self.display_link_draw_now orelse return;
             draw_now.notify() catch |err| {
                 log.err("error notifying draw_now err={}", .{err});
             };
@@ -1043,9 +1091,12 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         ) void {
             if (comptime DisplayLink == void) return;
 
+            energy_stats.setSurfaceState(self.focused, self.visible, false);
+            if (draw_now) |value| self.display_link_draw_now = value;
+
             const display_link = self.display_link orelse display_link: {
                 if (!self.config.vsync) return;
-                const callback = draw_now orelse return;
+                _ = draw_now orelse return;
                 const result = macos.video.DisplayLink.createWithActiveCGDisplays() catch |err| {
                     // A locked macOS session can temporarily have no active
                     // displays. Rendering can continue without vsync and a
@@ -1054,9 +1105,9 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                     return;
                 };
                 result.setOutputCallback(
-                    xev.Async,
+                    Self,
                     &displayLinkCallback,
-                    callback,
+                    self,
                 ) catch |err| {
                     log.warn("error configuring display link err={}", .{err});
                     result.release();
@@ -1083,6 +1134,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             } else {
                 display_link.stop() catch {};
             }
+            energy_stats.setSurfaceState(
+                self.focused,
+                self.visible,
+                display_link.isRunning(),
+            );
         }
 
         /// Set the new font grid.
@@ -1146,6 +1202,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             state: *renderer.State,
             cursor_blink_visible: bool,
         ) Allocator.Error!void {
+            energy_stats.add(.update_frames, 1);
             // CoreText shaping accumulates objects for deferred release over
             // the course of a frame. Always flush those objects, including
             // when rebuilding the frame fails due to memory pressure.
@@ -1459,6 +1516,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             self: *Self,
             sync: bool,
         ) !void {
+            energy_stats.add(.draw_frame_calls, 1);
             // We hold a the draw mutex to prevent changes to any
             // data we access while we're in the middle of drawing.
             self.draw_mutex.lockUncancelable(global.io());
@@ -1502,9 +1560,11 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // We still need to present the last target again, because the
                 // apprt may be swapping buffers and display an outdated frame
                 // if we don't draw something new.
+                energy_stats.add(.present_last_target, 1);
                 try self.api.presentLastTarget();
                 return;
             }
+            energy_stats.add(.actual_renders, 1);
             self.cells_rebuilt = false;
 
             // Wait for a frame to be available.
@@ -1605,6 +1665,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
             // Get a frame context from the graphics API.
             var frame_ctx = try self.api.beginFrame(self, &frame.target);
+            energy_stats.add(.gpu_submissions, 1);
             defer frame_ctx.complete(sync);
 
             {
