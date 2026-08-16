@@ -340,12 +340,24 @@ class AppDelegate: NSObject,
             // activate immediately.
             applicationDidBecomeActive(.init(name: NSApplication.didBecomeActiveNotification))
 
-            // We run in the background, this forces us to the front.
-            DispatchQueue.main.async {
-                NSApp.setActivationPolicy(.regular)
-                NSApp.activate(ignoringOtherApps: true)
-                NSApp.unhide(nil)
-                NSApp.arrangeInFront(nil)
+            // Controlled energy experiments need a surface without stealing
+            // focus from the user's active application.
+            if ProcessInfo.processInfo.environment["GHOSTTY_ENERGY_NO_ACTIVATE"] == "1" {
+                DispatchQueue.main.async {
+                    NSApp.deactivate()
+                    for controller in TerminalController.all {
+                        controller.window?.resignKey()
+                        controller.syncFocusToSurfaceTree()
+                    }
+                }
+            } else {
+                // We run in the background, this forces us to the front.
+                DispatchQueue.main.async {
+                    NSApp.setActivationPolicy(.regular)
+                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.unhide(nil)
+                    NSApp.arrangeInFront(nil)
+                }
             }
         }
     }

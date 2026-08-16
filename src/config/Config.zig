@@ -2079,6 +2079,34 @@ keybind: Keybinds = .{},
 /// This setting is only supported currently on macOS.
 @"window-vsync": bool = true,
 
+/// Limit renderer draw notifications to at most this many frames per second.
+/// A value of zero uses the display refresh rate and preserves the standard
+/// Ghostty behavior. This limit only applies when `window-vsync` is enabled.
+/// PTY parsing and terminal state updates are not delayed.
+///
+/// This is a fork-specific experimental power-saving option. Measurements on
+/// a 120 Hz MacBook Pro display found 30 to be a useful first value for
+/// high-frequency agent output.
+///
+/// Changing this value at runtime will only affect new terminals.
+///
+/// This setting is only supported currently on macOS.
+@"window-max-fps": u32 = 0,
+
+/// Minimum interval in milliseconds between PTY-driven frame rebuilds. Zero
+/// disables coalescing. Pending updates are serviced by the existing display
+/// synchronization callback, so no additional timer is created and terminal
+/// output is not dropped.
+///
+/// This is a fork-specific experimental option. Controlled measurements found
+/// that it reduces CPU but can increase process wakeups, so leave this at zero
+/// unless evaluating that tradeoff explicitly.
+///
+/// Changing this value at runtime will only affect new terminals.
+///
+/// This setting is only supported currently on macOS with `window-vsync`.
+@"window-render-coalesce-ms": u32 = 0,
+
 /// If true, new windows will inherit the working directory of the
 /// previously focused window. If no window was previously focused, the default
 /// working directory will be used (the `working-directory` option).

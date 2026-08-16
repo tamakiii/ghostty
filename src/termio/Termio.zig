@@ -20,6 +20,7 @@ const apprt = @import("../apprt.zig");
 const internal_os = @import("../os/main.zig");
 const windows = internal_os.windows;
 const configpkg = @import("../config.zig");
+const energy_stats = @import("../energy_stats.zig");
 const ProcessInfo = @import("../pty.zig").ProcessInfo;
 const compat_file = @import("../lib/compat/file.zig");
 
@@ -502,6 +503,7 @@ pub fn resize(
 
     // Mail the renderer so that it can update the GPU and re-render
     _ = self.renderer_mailbox.push(global.io(), .{ .resize = size }, .{ .forever = {} });
+    energy_stats.add(.renderer_notifications, 1);
     self.renderer_wakeup.notify() catch {};
 }
 
@@ -540,6 +542,7 @@ pub fn resetSynchronizedOutput(self: *Termio) void {
     self.renderer_state.mutex.lockUncancelable(global.io());
     defer self.renderer_state.mutex.unlock(global.io());
     self.terminal.modes.set(.synchronized_output, false);
+    energy_stats.add(.renderer_notifications, 1);
     self.renderer_wakeup.notify() catch {};
 }
 
@@ -617,6 +620,7 @@ pub fn jumpToPrompt(self: *Termio, delta: isize) !void {
         self.terminal.screens.active.scroll(.{ .delta_prompt = delta });
     }
 
+    energy_stats.add(.renderer_notifications, 1);
     try self.renderer_wakeup.notify();
 }
 

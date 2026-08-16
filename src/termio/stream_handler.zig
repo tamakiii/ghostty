@@ -7,6 +7,7 @@ const xev = global.xev;
 const apprt = @import("../apprt.zig");
 const build_config = @import("../build_config.zig");
 const configpkg = @import("../config.zig");
+const energy_stats = @import("../energy_stats.zig");
 const internal_os = @import("../os/main.zig");
 const renderer = @import("../renderer.zig");
 const termio = @import("../termio.zig");
@@ -97,6 +98,7 @@ pub const StreamHandler = struct {
     /// isn't guaranteed to happen immediately but it will happen as soon as
     /// practical.
     pub inline fn queueRender(self: *StreamHandler) !void {
+        energy_stats.add(.renderer_notifications, 1);
         try self.renderer_wakeup.notify();
     }
 
@@ -150,6 +152,7 @@ pub const StreamHandler = struct {
         // and then try again.
         self.renderer_state.mutex.unlock(global.io());
         defer self.renderer_state.mutex.lockUncancelable(global.io());
+        energy_stats.add(.renderer_notifications, 1);
         self.renderer_wakeup.notify() catch |err| {
             // This is an EXTREMELY unlikely case. We still don't return
             // and attempt to send the message because its most likely

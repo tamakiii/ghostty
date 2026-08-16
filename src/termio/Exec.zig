@@ -15,6 +15,7 @@ const apprt = @import("../apprt.zig");
 const build_config = @import("../build_config.zig");
 const configpkg = @import("../config.zig");
 const crash = @import("../crash/main.zig");
+const energy_stats = @import("../energy_stats.zig");
 const fastmem = @import("../fastmem.zig");
 const internal_os = @import("../os/main.zig");
 const renderer = @import("../renderer.zig");
@@ -1572,6 +1573,7 @@ pub const ReadThread = struct {
             // spin retries and a short poll instead of delivering a
             // tiny batch.
             gather: while (total < buffer_capacity) {
+                energy_stats.add(.pty_read_calls, 1);
                 const n = posix.read(
                     fd,
                     buf[total..],
@@ -1625,6 +1627,7 @@ pub const ReadThread = struct {
                             log.warn("bridge poll failed err={}", .{poll_err});
                             break :gather;
                         };
+                        energy_stats.add(.pty_bridge_poll_wakeups, 1);
                         clearBridging(pipeline);
 
                         // Quiet for a full timeout means the burst
@@ -1686,6 +1689,8 @@ pub const ReadThread = struct {
                 // outer poll detect HUP.
                 if (n == 0) break :gather;
 
+                energy_stats.add(.pty_reads_with_data, 1);
+                energy_stats.add(.pty_bytes, n);
                 total += n;
 
                 // Each refill gap gets a fresh spin budget.
@@ -1715,6 +1720,7 @@ pub const ReadThread = struct {
                 log.warn("poll failed on read thread, exiting early err={}", .{err});
                 return;
             };
+            energy_stats.add(.pty_poll_wakeups, 1);
 
             // If our quit fd is set, we're done.
             if (pollfds[1].revents & posix.POLL.IN != 0) {
